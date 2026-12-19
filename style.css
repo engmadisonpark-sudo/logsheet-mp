@@ -92,3 +92,11 @@ table.mx tfoot td{background:#f4f6f9;font-weight:600}
 table.mx tfoot td.tk{font-size:12px;white-space:normal;min-width:70px}
 .shrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0 2px;border-top:1px solid var(--line);margin-top:6px;font-size:14px}
 .btn.sm{padding:8px 10px;font-size:13px}
+.dt-h{display:flex;align-items:center;gap:10px;cursor:pointer;margin-top:10px;border-left:4px solid var(--pri)}
+.dt-h .chev{width:22px;flex:none;text-align:center;font-size:18px;color:var(--pri)}
+.dt-h .info{flex:1;min-width:0}
+.dt-h .name{font-weight:700}
+.dt-h .sub{font-size:13px;color:var(--mut)}
+.dt-h .pills{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.dt-h.open{background:#eef3f9}
+.ap-item.sub-item{margin-left:18px}

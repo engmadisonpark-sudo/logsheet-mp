@@ -634,6 +634,12 @@
       return r;
     });
   }
+  function hariTgl(t) {
+    var p = String(t).split('-'); if (p.length !== 3) return t;
+    var d = new Date(+p[0], +p[1] - 1, +p[2]);
+    var H = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'], B = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    return H[d.getDay()] + ', ' + d.getDate() + ' ' + B[d.getMonth()] + ' ' + d.getFullYear();
+  }
   function approvalScreen(reload) {
     current = { refresh: null };
     setHeader('Persetujuan', home);
@@ -667,10 +673,25 @@
     var actable = list.filter(canX);
     if (actable.length) h += '<div class="row" style="margin:6px 0 4px"><button class="btn sec" id="selnorm">Pilih semua tanpa abnormal</button><button class="btn sec" id="selnone">Batal pilih</button></div>';
     if (!list.length) h += '<div class="card muted">Tidak ada data' + (AP.tab === 'tunggu' ? ' yang menunggu persetujuan Anda.' : '.') + '</div>';
+    AP.open = AP.open || {};
+    var dates = {};
+    list.forEach(function (x) {
+      var d = dates[x.tanggal] || (dates[x.tanggal] = { n: 0, w: 0, abn: 0, sel: 0 });
+      d.n++; if (isWait(x)) d.w++; d.abn += (x.abn || 0); if (AP.sel[x.id]) d.sel++;
+    });
     var lastGrp = null;
     list.forEach(function (x) {
-      var grp = isL ? x.tanggal : x.tanggal + ' · Shift ' + x.dari;
-      if (grp !== lastGrp) { h += '<div class="grp">' + esc(grp) + '</div>'; lastGrp = grp; }
+      var grp = x.tanggal;
+      if (grp !== lastGrp) {
+        var d = dates[grp], op = !!AP.open[grp];
+        h += '<div class="card dt-h' + (op ? ' open' : '') + '" data-g="' + esc(grp) + '"><span class="chev">' + (op ? '▾' : '▸') + '</span>' +
+          '<div class="info"><div class="name">' + esc(hariTgl(grp)) + '</div><div class="sub">' + d.n + (isL ? ' form' : ' serah terima') +
+          (d.sel ? ' · ' + d.sel + ' dipilih' : '') + '</div></div><div class="pills">' +
+          (d.abn ? '<span class="pill bad">' + d.abn + ' abnormal</span>' : '') +
+          (d.w ? '<span class="pill queued">' + d.w + ' menunggu</span>' : '<span class="pill ok">Selesai</span>') + '</div></div>';
+        lastGrp = grp;
+      }
+      if (!AP.open[grp]) return;
       var title, sub, pill;
       if (isL) {
         var f = formById(x.form_id); title = f ? f.NAMA_FORM : x.form_id;
@@ -678,10 +699,10 @@
         sub = x.items.map(function (y) { return y.shift + ': ' + (ST_TXT[y.status] || y.status); }).join(' · ') + (x.items.length < exp ? ' · ' + (exp - x.items.length) + ' shift belum kirim' : '');
         pill = stPill(x.low);
       } else {
-        title = 'Serah terima ' + x.dari + ' → ' + x.ke; sub = 'Oleh ' + userName(x.oleh) + (x.diterima_oleh ? ' · diterima ' + userName(x.diterima_oleh) : '');
+        title = 'Shift ' + x.dari + ' → ' + x.ke; sub = 'Oleh ' + userName(x.oleh) + (x.diterima_oleh ? ' · diterima ' + userName(x.diterima_oleh) : '');
         pill = stPill(x.status);
       }
-      h += '<div class="card ap-item" data-id="' + esc(x.id) + '">' +
+      h += '<div class="card ap-item sub-item" data-id="' + esc(x.id) + '">' +
         (canX(x) ? '<input type="checkbox" class="apchk" data-c="' + esc(x.id) + '"' + (AP.sel[x.id] ? ' checked' : '') + '>' : '<span style="width:22px;flex:none"></span>') +
         '<div class="info"><div class="name">' + esc(title) + '</div><div class="sub">' + esc(sub) + '</div></div>' +
         '<div class="pills">' + (x.abn ? '<span class="pill bad">' + x.abn + ' abnormal</span>' : '') + pill + '</div></div>';
@@ -693,6 +714,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-k]'), function (b) { b.addEventListener('click', function () { AP.kind = b.getAttribute('data-k'); AP.sel = {}; approvalScreen(false); }); });
     Array.prototype.forEach.call(document.querySelectorAll('[data-t]'), function (b) { b.addEventListener('click', function () { AP.tab = b.getAttribute('data-t'); approvalScreen(false); }); });
     document.getElementById('apre').addEventListener('click', function (e) { e.preventDefault(); approvalScreen(); });
+    Array.prototype.forEach.call(document.querySelectorAll('.dt-h'), function (el) {
+      el.addEventListener('click', function () { var g = el.getAttribute('data-g'); if (AP.open[g]) delete AP.open[g]; else AP.open[g] = 1; approvalScreen(false); });
+    });
     Array.prototype.forEach.call(document.querySelectorAll('.apchk'), function (c) {
       c.addEventListener('click', function (e) { e.stopPropagation(); });
       c.addEventListener('change', function () { if (c.checked) AP.sel[c.getAttribute('data-c')] = 1; else delete AP.sel[c.getAttribute('data-c')]; approvalScreen(false); });
