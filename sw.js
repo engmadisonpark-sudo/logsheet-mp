@@ -1,5 +1,5 @@
 // Service worker: simpan file aplikasi agar bisa dibuka tanpa internet.
-var CACHE = 'logsheet-mp-v1';
+var CACHE = 'logsheet-mp-v2';
 var FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'demo-master.json'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
@@ -16,7 +16,7 @@ self.addEventListener('fetch', function (e) {
   var u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   // network-first agar update cepat masuk, fallback ke cache saat offline
-  e.respondWith(fetch(e.request).then(function (r) {
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(function (r) {
     var copy = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
     return r;
   }).catch(function () { return caches.match(e.request, { ignoreSearch: true }); }));
