@@ -77,3 +77,18 @@ td select{padding:6px}
 .rd.abn{color:var(--bad)}
 .rdket{font-size:12px;color:var(--bad);padding:0 0 6px}
 tr.abnrow td{color:var(--bad);font-weight:600}
+body.wide main{max-width:1400px}
+.mx-wrap{overflow-x:auto;background:#fff;border-radius:10px;margin-bottom:10px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+table.mx{border-collapse:separate;border-spacing:0;font-size:13px;width:auto;min-width:100%}
+table.mx th,table.mx td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:5px 8px;text-align:center;white-space:nowrap}
+table.mx thead th{background:#e6ecf3;color:var(--pri);position:sticky;top:0}
+table.mx th.shd{background:var(--pri);color:#fff}
+table.mx .pcol{text-align:left;position:sticky;left:0;background:#fff;z-index:1;white-space:normal;min-width:150px;max-width:220px}
+table.mx thead .pcol{background:#e6ecf3;z-index:2}
+table.mx tr.arow td{background:#f4f6f9;font-weight:700;color:var(--pri)}
+table.mx td.bad{background:var(--badbg);color:var(--bad);font-weight:700}
+table.mx td.na{background:#fafbfc}
+table.mx tfoot td{background:#f4f6f9;font-weight:600}
+table.mx tfoot td.tk{font-size:12px;white-space:normal;min-width:70px}
+.shrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0 2px;border-top:1px solid var(--line);margin-top:6px;font-size:14px}
+.btn.sm{padding:8px 10px;font-size:13px}

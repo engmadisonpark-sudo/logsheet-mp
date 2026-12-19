@@ -235,7 +235,7 @@
   // ---------- screens ----------
   var current = {};
 
-  function render(html) { $app.innerHTML = html; }
+  function render(html) { $app.innerHTML = html; document.body.classList.remove('wide'); }
 
   function loginScreen(msg) {
     current = {};
@@ -377,6 +377,18 @@
     setHeader(f.NAMA_FORM, home);
     var ps = paramsAt(fid, jam);
     var lockedNow = isLocked(d.id), sst = S.srv[d.id];
+    // draf di HP ini kosong tapi server sudah punya data (mis. dikembalikan / diisi dari HP lain): ambil dari server
+    if (sst && !Object.keys(d.r).length && !d.pulled && !DEMO && navigator.onLine) {
+      d.pulled = true;
+      api('logsheetDetail', { ids: [d.id] }).then(function (r) {
+        if (Object.keys(d.r).length) return;
+        r.readings.forEach(function (y) {
+          var p = paramById(y.param_id); var v = String(y.nilai);
+          d.r[y.param_id + '@' + y.jam] = { nilai: v, ket: y.ket || '', abn: p ? isAbnormal(p, v) : !!y.abnormal, waktu: new Date().toISOString() };
+        });
+        if (r.readings.length) { d.status = 'TERSINKRON'; saveDrafts(); if (current.refresh) current.refresh(); }
+      }).catch(function () { d.pulled = false; });
+    }
     var h = '<div class="muted">' + esc(c.tanggal) + ' · Shift ' + esc(c.shift) + (d.status !== 'DRAFT' && !lockedNow ? ' · <b>sudah dikirim</b> (perubahan akan dikirim ulang)' : '') + '</div>';
     if (lockedNow) h += '<div class="msg warn">Logsheet ini sudah ' + (sst.status === 'DIKETAHUI CHIEF' ? 'disetujui Chief' : 'diperiksa SPV') + ', jadi tidak bisa diubah lagi.</div>';
     if (sst && sst.status === 'DIKEMBALIKAN') h += '<div class="msg err"><b>Dikembalikan:</b> ' + esc(sst.catatan || '-') + '<br>Perbaiki lalu kirim ulang.</div>';
@@ -567,6 +579,7 @@
     if (!S.pmap) { S.pmap = {}; S.master.params.forEach(function (p) { S.pmap[p.PARAM_ID] = p; }); }
     return S.pmap[pid];
   }
+  var LOCKED = ['DIPERIKSA SPV', 'DIKETAHUI CHIEF'];
   // apakah pengguna ini bisa menyetujui item dengan status tsb
   function canAct(kind, status) {
     var r = role();
@@ -574,6 +587,7 @@
     if (r === 'CHIEF') return kind === 'serah' ? (status === 'DITERIMA' || status === 'DIPERIKSA SPV') : (status === 'DIKIRIM' || status === 'DIPERIKSA SPV');
     return false;
   }
+  function canUnlock(status) { return role() === 'SPV' && LOCKED.indexOf(status) >= 0; }
   // "menunggu saya": SPV = belum diperiksa, Chief = sudah diperiksa SPV
   function waitingMe(kind, status) {
     var r = role();
@@ -582,20 +596,41 @@
     if (r === 'ADMIN') return status === 'DIKIRIM' || status === 'DITERIMA' || status === 'DIPERIKSA SPV';
     return false;
   }
-  function stPill(st) {
-    var cls = { 'DIKIRIM': 'queued', 'DITERIMA': 'queued', 'MENUNGGU DITERIMA': '', 'DIPERIKSA SPV': 'info', 'DIKETAHUI CHIEF': 'ok', 'DIKEMBALIKAN': 'bad' }[st];
-    var txt = { 'DIKIRIM': 'Belum diperiksa', 'DITERIMA': 'Belum diperiksa', 'MENUNGGU DITERIMA': 'Belum diterima shift', 'DIPERIKSA SPV': 'Diperiksa SPV', 'DIKETAHUI CHIEF': 'Disetujui Chief', 'DIKEMBALIKAN': 'Dikembalikan' }[st] || st;
-    return '<span class="pill ' + (cls || '') + '">' + esc(txt) + '</span>';
-  }
+  var ST_TXT = { 'DIKIRIM': 'Belum diperiksa', 'DITERIMA': 'Belum diperiksa', 'MENUNGGU DITERIMA': 'Belum diterima shift', 'DIPERIKSA SPV': 'Diperiksa SPV', 'DIKETAHUI CHIEF': 'Disetujui Chief', 'DIKEMBALIKAN': 'Dikembalikan' };
+  var ST_CLS = { 'DIKIRIM': 'queued', 'DITERIMA': 'queued', 'DIPERIKSA SPV': 'info', 'DIKETAHUI CHIEF': 'ok', 'DIKEMBALIKAN': 'bad' };
+  function stPill(st) { return '<span class="pill ' + (ST_CLS[st] || '') + '">' + esc(ST_TXT[st] || st) + '</span>'; }
   function fmtTime(isoS) { if (!isoS) return '-'; var d = new Date(isoS); return isNaN(d) ? isoS : d.toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   function shiftIdx(s) { var i = SHIFT_ORDER.indexOf(s); return i < 0 ? 9 : i; }
+  function firstName(id) { var n = userName(id); return String(n).split(' ').slice(0, 2).join(' '); }
+
+  // logsheet dikelompokkan per form per hari (3 shift jadi satu lembar)
+  var STAGE = { 'DIKEMBALIKAN': 0, 'DIKIRIM': 1, 'DIPERIKSA SPV': 2, 'DIKETAHUI CHIEF': 3 };
+  function groupLs(list) {
+    var g = {};
+    list.forEach(function (x) {
+      var k = x.tanggal + '_' + x.form_id;
+      if (!g[k]) g[k] = { id: k, tanggal: x.tanggal, form_id: x.form_id, items: [], abn: 0 };
+      g[k].items.push(x); g[k].abn += x.abn || 0;
+    });
+    return Object.keys(g).map(function (k) {
+      var o = g[k];
+      o.items.sort(function (a, b) { return shiftIdx(a.shift) - shiftIdx(b.shift); });
+      o.low = o.items.reduce(function (m, x) { return STAGE[x.status] < STAGE[m] ? x.status : m; }, 'DIKETAHUI CHIEF');
+      return o;
+    });
+  }
+  function gWaiting(g) { return g.items.some(function (x) { return waitingMe('logsheet', x.status); }); }
+  function gActIds(g) { return g.items.filter(function (x) { return canAct('logsheet', x.status); }).map(function (x) { return x.id; }); }
+  function expectedShifts(fid) {
+    var f = formById(fid); if (f && isWeekly(f)) return 1;
+    return SHIFT_ORDER.filter(function (s) { return slotsFor(fid, s).length; }).length;
+  }
 
   var AP = { tab: 'tunggu', kind: 'logsheet', data: null, sel: {} };
   function loadApproval() {
     return api('approvalList', { days: 7 }).then(function (r) {
-      AP.data = r; AP.at = Date.now();
-      S.apprCount = r.logsheets.filter(function (x) { return waitingMe('logsheet', x.status); }).length +
-        r.serah.filter(function (x) { return waitingMe('serah', x.status); }).length;
+      AP.data = r; AP.at = Date.now(); AP.groups = groupLs(r.logsheets);
+      S.apprCount = AP.groups.filter(gWaiting).length + r.serah.filter(function (x) { return waitingMe('serah', x.status); }).length;
       return r;
     });
   }
@@ -611,39 +646,45 @@
       });
       return;
     }
-    var kind = AP.kind, list = kind === 'serah' ? AP.data.serah : AP.data.logsheets;
-    var nWaitL = AP.data.logsheets.filter(function (x) { return waitingMe('logsheet', x.status); }).length;
+    var kind = AP.kind, isL = kind === 'logsheet';
+    var list = isL ? AP.groups : AP.data.serah;
+    var nWaitL = AP.groups.filter(gWaiting).length;
     var nWaitS = AP.data.serah.filter(function (x) { return waitingMe('serah', x.status); }).length;
-    if (AP.tab === 'tunggu') list = list.filter(function (x) { return waitingMe(kind, x.status); });
+    var isWait = function (x) { return isL ? gWaiting(x) : waitingMe('serah', x.status); };
+    var canX = function (x) { return isL ? gActIds(x).length > 0 : canAct('serah', x.status); };
+    if (AP.tab === 'tunggu') list = list.filter(isWait);
     list = list.slice().sort(function (a, b) {
       if (a.tanggal !== b.tanggal) return a.tanggal < b.tanggal ? 1 : -1;
-      var sa = kind === 'serah' ? a.dari : a.shift, sb = kind === 'serah' ? b.dari : b.shift;
-      if (sa !== sb) return shiftIdx(sa) - shiftIdx(sb);
-      return String(a.form_id || a.id) < String(b.form_id || b.id) ? -1 : 1;
+      if (isL) { var fa = formById(a.form_id) || {}, fb = formById(b.form_id) || {}; return (fa.URUTAN || 0) - (fb.URUTAN || 0); }
+      return shiftIdx(a.dari) - shiftIdx(b.dari);
     });
-    Object.keys(AP.sel).forEach(function (k) { if (!list.some(function (x) { return x.id === k && canAct(kind, x.status); })) delete AP.sel[k]; });
-    var h = '<div class="seg"><button data-k="logsheet" class="' + (kind === 'logsheet' ? 'on' : '') + '">Logsheet' + (nWaitL ? ' (' + nWaitL + ')' : '') + '</button>' +
-      '<button data-k="serah" class="' + (kind === 'serah' ? 'on' : '') + '">Serah terima' + (nWaitS ? ' (' + nWaitS + ')' : '') + '</button></div>';
+    Object.keys(AP.sel).forEach(function (k) { if (!list.some(function (x) { return x.id === k && canX(x); })) delete AP.sel[k]; });
+    var h = '<div class="seg"><button data-k="logsheet" class="' + (isL ? 'on' : '') + '">Logsheet' + (nWaitL ? ' (' + nWaitL + ')' : '') + '</button>' +
+      '<button data-k="serah" class="' + (!isL ? 'on' : '') + '">Serah terima' + (nWaitS ? ' (' + nWaitS + ')' : '') + '</button></div>';
     h += '<div class="seg small"><button data-t="tunggu" class="' + (AP.tab === 'tunggu' ? 'on' : '') + '">' + (role() === 'ADMIN' ? 'Belum selesai' : 'Menunggu saya') + '</button>' +
       '<button data-t="semua" class="' + (AP.tab === 'semua' ? 'on' : '') + '">Semua (7 hari)</button></div>';
     if (role() === 'ADMIN') h += '<div class="msg warn">Admin hanya bisa melihat. Persetujuan dilakukan oleh akun SPV atau Chief.</div>';
-    var actable = list.filter(function (x) { return canAct(kind, x.status); });
-    if (actable.length) {
-      h += '<div class="row" style="margin:6px 0 4px"><button class="btn sec" id="selnorm">Pilih semua tanpa abnormal</button><button class="btn sec" id="selnone">Batal pilih</button></div>';
-    }
+    var actable = list.filter(canX);
+    if (actable.length) h += '<div class="row" style="margin:6px 0 4px"><button class="btn sec" id="selnorm">Pilih semua tanpa abnormal</button><button class="btn sec" id="selnone">Batal pilih</button></div>';
     if (!list.length) h += '<div class="card muted">Tidak ada data' + (AP.tab === 'tunggu' ? ' yang menunggu persetujuan Anda.' : '.') + '</div>';
     var lastGrp = null;
     list.forEach(function (x) {
-      var grp = x.tanggal + ' · Shift ' + (kind === 'serah' ? x.dari : x.shift);
+      var grp = isL ? x.tanggal : x.tanggal + ' · Shift ' + x.dari;
       if (grp !== lastGrp) { h += '<div class="grp">' + esc(grp) + '</div>'; lastGrp = grp; }
-      var can = canAct(kind, x.status);
-      var title, sub;
-      if (kind === 'serah') { title = 'Serah terima ' + x.dari + ' → ' + x.ke; sub = 'Oleh ' + userName(x.oleh) + (x.diterima_oleh ? ' · diterima ' + userName(x.diterima_oleh) : ''); }
-      else { var f = formById(x.form_id); title = f ? f.NAMA_FORM : x.form_id; sub = userName(x.teknisi_id) + ' · ' + fmtTime(x.waktu_kirim); }
+      var title, sub, pill;
+      if (isL) {
+        var f = formById(x.form_id); title = f ? f.NAMA_FORM : x.form_id;
+        var exp = expectedShifts(x.form_id);
+        sub = x.items.map(function (y) { return y.shift + ': ' + (ST_TXT[y.status] || y.status); }).join(' · ') + (x.items.length < exp ? ' · ' + (exp - x.items.length) + ' shift belum kirim' : '');
+        pill = stPill(x.low);
+      } else {
+        title = 'Serah terima ' + x.dari + ' → ' + x.ke; sub = 'Oleh ' + userName(x.oleh) + (x.diterima_oleh ? ' · diterima ' + userName(x.diterima_oleh) : '');
+        pill = stPill(x.status);
+      }
       h += '<div class="card ap-item" data-id="' + esc(x.id) + '">' +
-        (can ? '<input type="checkbox" class="apchk" data-c="' + esc(x.id) + '"' + (AP.sel[x.id] ? ' checked' : '') + '>' : '<span style="width:22px;flex:none"></span>') +
+        (canX(x) ? '<input type="checkbox" class="apchk" data-c="' + esc(x.id) + '"' + (AP.sel[x.id] ? ' checked' : '') + '>' : '<span style="width:22px;flex:none"></span>') +
         '<div class="info"><div class="name">' + esc(title) + '</div><div class="sub">' + esc(sub) + '</div></div>' +
-        '<div class="pills">' + (x.abn ? '<span class="pill bad">' + x.abn + ' abnormal</span>' : '') + stPill(x.status) + '</div></div>';
+        '<div class="pills">' + (x.abn ? '<span class="pill bad">' + x.abn + ' abnormal</span>' : '') + pill + '</div></div>';
     });
     var nSel = Object.keys(AP.sel).length;
     if (actable.length) h += '<div class="footer-bar"><button class="btn" id="apok"' + (nSel ? '' : ' disabled') + '>Setujui ' + nSel + ' yang dipilih</button></div>';
@@ -659,8 +700,8 @@
     Array.prototype.forEach.call(document.querySelectorAll('.ap-item'), function (el) {
       el.addEventListener('click', function () {
         var id = el.getAttribute('data-id');
-        var x = (kind === 'serah' ? AP.data.serah : AP.data.logsheets).filter(function (y) { return y.id === id; })[0];
-        if (x) approvalDetail(kind, x);
+        var x = (isL ? AP.groups : AP.data.serah).filter(function (y) { return y.id === id; })[0];
+        if (x) { AP.note = ''; if (isL) sheetDetail(x); else serahDetail(x); }
       });
     });
     var sn = document.getElementById('selnorm');
@@ -669,94 +710,166 @@
     if (sx) sx.addEventListener('click', function () { AP.sel = {}; approvalScreen(false); });
     var ok = document.getElementById('apok');
     if (ok) ok.addEventListener('click', function () {
-      var ids = Object.keys(AP.sel); if (!ids.length) return;
+      var ids = [];
+      Object.keys(AP.sel).forEach(function (k) {
+        if (isL) { var g = AP.groups.filter(function (y) { return y.id === k; })[0]; if (g) ids = ids.concat(gActIds(g)); }
+        else ids.push(k);
+      });
+      if (!ids.length) return;
       ok.disabled = true; ok.textContent = 'Menyimpan…';
-      doApprove(kind, ids, 'setuju', '').then(function () { AP.sel = {}; approvalScreen(); });
+      doApprove(kind, ids, 'setuju', '').then(function () { AP.sel = {}; approvalScreen(); }, function () { approvalScreen(false); });
     });
   }
   function doApprove(kind, ids, aksi, catatan) {
     return api('approve', { kind: kind, ids: ids, aksi: aksi, catatan: catatan }).then(function (r) {
-      toast(r.done.length + (aksi === 'kembalikan' ? ' dikembalikan' : ' disetujui') + (r.skipped.length ? ', ' + r.skipped.length + ' dilewati (status sudah berubah)' : ''));
+      var verb = { setuju: ' disetujui', kembalikan: ' dikembalikan ke teknisi', buka: ' dibuka kuncinya' }[aksi];
+      toast(r.done.length + verb + (r.skipped.length ? ', ' + r.skipped.length + ' dilewati (status sudah berubah)' : ''));
       return r;
     }).catch(function (e) { toast('Gagal: ' + e.message); throw e; });
   }
-  function approvalDetail(kind, x, jam, onlyAbn) {
+  function approverInfo(x) {
+    var h = '';
+    if (x.spv_id) h += '<div class="muted">SPV: ' + esc(userName(x.spv_id)) + ' · ' + esc(fmtTime(x.waktu_spv)) + (x.catatan_spv ? ' · "' + esc(x.catatan_spv) + '"' : '') + '</div>';
+    if (x.chief_id) h += '<div class="muted">Chief: ' + esc(userName(x.chief_id)) + ' · ' + esc(fmtTime(x.waktu_chief)) + (x.catatan_chief ? ' · "' + esc(x.catatan_chief) + '"' : '') + '</div>';
+    return h;
+  }
+  // setelah aksi: muat ulang data lalu buka lagi lembar yang sama
+  function afterAction(gid) {
+    AP.detail = null; AP.note = '';
+    render('<div class="card muted">Memuat ulang…</div>');
+    loadApproval().then(function () {
+      var g = AP.groups.filter(function (y) { return y.id === gid; })[0];
+      if (g) sheetDetail(g); else approvalScreen(false);
+    }).catch(function () { approvalScreen(); });
+  }
+
+  // Lembar harian: kolom jam 08:00 → 05:00 berjajar, baris bawah = nama teknisi
+  function sheetDetail(g) {
     current = { refresh: null };
-    setHeader(kind === 'serah' ? 'Detail serah terima' : 'Detail logsheet', function () { approvalScreen(false); });
-    var cacheKey = kind + ':' + x.id;
+    var f = formById(g.form_id) || { NAMA_FORM: g.form_id };
+    setHeader(f.NAMA_FORM + ' · ' + g.tanggal, function () { approvalScreen(false); });
+    var ids = g.items.map(function (x) { return x.id; });
+    var cacheKey = 'L:' + ids.join(',');
     if (!AP.detail || AP.detail.key !== cacheKey) {
-      render('<div class="card muted">Memuat detail…</div>');
-      api(kind === 'serah' ? 'serahDetail' : 'logsheetDetail', { id: x.id }).then(function (r) {
-        AP.detail = { key: cacheKey, r: r }; approvalDetail(kind, x, jam, onlyAbn);
-      }).catch(function (e) { render('<div class="msg err">Gagal memuat: ' + esc(e.message) + '</div>'); });
+      render('<div class="card muted">Memuat lembar logsheet…</div>');
+      api('logsheetDetail', { ids: ids }).then(function (r) { AP.detail = { key: cacheKey, r: r }; sheetDetail(g); })
+        .catch(function (e) { render('<div class="msg err">Gagal memuat: ' + esc(e.message) + '</div>'); });
       return;
     }
-    var r = AP.detail.r, h = '<div class="card">';
-    if (kind === 'serah') {
-      h += '<h3>Serah terima ' + esc(x.dari) + ' → ' + esc(x.ke) + '</h3>' +
-        '<div class="kv"><span>Tanggal</span><b>' + esc(x.tanggal) + '</b></div>' +
-        '<div class="kv"><span>Diserahkan</span><b>' + esc(userName(x.oleh)) + ' · ' + esc(fmtTime(x.waktu_serah)) + '</b></div>' +
-        '<div class="kv"><span>Diterima</span><b>' + (x.diterima_oleh ? esc(userName(x.diterima_oleh)) + ' · ' + esc(fmtTime(x.waktu_terima)) : '-') + '</b></div>' +
-        '<div class="kv"><span>Status</span>' + stPill(x.status) + '</div>';
-    } else {
-      var f = formById(x.form_id);
-      h += '<h3>' + esc(f ? f.NAMA_FORM : x.form_id) + '</h3>' +
-        '<div class="kv"><span>Tanggal / shift</span><b>' + esc(x.tanggal) + ' · ' + esc(x.shift) + '</b></div>' +
-        '<div class="kv"><span>Teknisi</span><b>' + esc(userName(x.teknisi_id)) + '</b></div>' +
-        '<div class="kv"><span>Dikirim</span><b>' + esc(fmtTime(x.waktu_kirim)) + '</b></div>' +
-        '<div class="kv"><span>Status</span>' + stPill(x.status) + '</div>';
+    var rd = AP.detail.r.readings, ps = paramsOf(g.form_id);
+    var weekly = isWeekly(f);
+    // kolom = semua jam pencatatan form ini dalam satu hari, urut dari awal hari operasional
+    var ds = dayStart(), jset = {};
+    ps.forEach(function (p) { jamList(p).forEach(function (j) { jset[j] = 1; }); });
+    rd.forEach(function (y) { jset[y.jam] = 1; });
+    var jams = Object.keys(jset).sort(function (a, b) {
+      if (a === '-' || b === '-') return a === '-' ? 1 : -1;
+      return ((toMin(a) - ds + 1440) % 1440) - ((toMin(b) - ds + 1440) % 1440);
+    });
+    var shiftOfJam = function (j) { return j === '-' ? (g.items[0] ? g.items[0].shift : '') : shiftOf(toMin(j)); };
+    var val = {}, tek = {};
+    rd.forEach(function (y) {
+      val[y.param_id + '@' + y.jam] = y;
+      tek[y.jam] = tek[y.jam] || {}; tek[y.jam][y.teknisi_id] = (tek[y.jam][y.teknisi_id] || 0) + 1;
+    });
+    var byShift = {}; g.items.forEach(function (x) { byShift[x.shift] = x; });
+    // kepala tabel: baris shift (digabung) + baris jam
+    var h = '<div class="mx-wrap"><table class="mx"><thead><tr><th class="pcol" rowspan="2">Parameter</th>';
+    var spans = [];
+    jams.forEach(function (j) { var s = weekly ? 'Mingguan' : shiftOfJam(j); if (spans.length && spans[spans.length - 1].s === s) spans[spans.length - 1].n++; else spans.push({ s: s, n: 1 }); });
+    spans.forEach(function (sp) { h += '<th colspan="' + sp.n + '" class="shd">' + esc(sp.s) + '</th>'; });
+    h += '</tr><tr>' + jams.map(function (j) { return '<th>' + esc(j === '-' ? 'Nilai' : j) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    var lastA = null;
+    ps.forEach(function (p) {
+      var pj = jamList(p);
+      if (p.ASET !== lastA) { h += '<tr class="arow"><td class="pcol" colspan="' + (jams.length + 1) + '">' + esc(p.ASET) + '</td></tr>'; lastA = p.ASET; }
+      h += '<tr><td class="pcol">' + esc(p.PARAMETER) + (p.SATUAN ? ' <small>(' + esc(p.SATUAN) + ')</small>' : '') + '</td>';
+      jams.forEach(function (j) {
+        var y = val[p.PARAM_ID + '@' + j];
+        if (pj.indexOf(j) < 0 && !y) { h += '<td class="na"></td>'; return; }
+        h += '<td' + (y && y.abnormal ? ' class="bad" title="' + esc(y.ket || '') + '"' : '') + '>' + (y ? esc(y.nilai) : '<span class="muted">·</span>') + '</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody><tfoot><tr><td class="pcol">Teknisi</td>' + jams.map(function (j) {
+      var t = tek[j]; if (!t) return '<td class="muted">-</td>';
+      var best = Object.keys(t).sort(function (a, b) { return t[b] - t[a]; })[0];
+      return '<td class="tk">' + esc(firstName(best)) + '</td>';
+    }).join('') + '</tr></tfoot></table></div>';
+    // daftar abnormal + keterangan
+    var abn = rd.filter(function (y) { return y.abnormal; });
+    if (abn.length) {
+      h += '<div class="card"><b style="color:var(--bad)">' + abn.length + ' nilai abnormal</b>' + abn.map(function (y) {
+        var p = paramById(y.param_id) || { ASET: '', PARAMETER: y.param_id };
+        return '<div class="rd abn"><span>' + esc(y.jam) + ' · ' + esc(p.ASET) + ' – ' + esc(p.PARAMETER) + '</span><b>' + esc(y.nilai) + '</b></div><div class="rdket">' + esc(limitText(p)) + (y.ket ? ' · ' + esc(y.ket) : '') + '</div>';
+      }).join('') + '</div>';
     }
-    if (x.spv_id) h += '<div class="kv"><span>SPV</span><b>' + esc(userName(x.spv_id)) + ' · ' + esc(fmtTime(x.waktu_spv)) + '</b></div>' + (x.catatan_spv ? '<div class="muted">Catatan SPV: ' + esc(x.catatan_spv) + '</div>' : '');
-    if (x.chief_id) h += '<div class="kv"><span>Chief</span><b>' + esc(userName(x.chief_id)) + ' · ' + esc(fmtTime(x.waktu_chief)) + '</b></div>' + (x.catatan_chief ? '<div class="muted">Catatan Chief: ' + esc(x.catatan_chief) + '</div>' : '');
+    // status per shift + tombol per shift
+    var anyBtn = false;
+    h += '<div class="card"><b>Status per shift</b>';
+    var shiftsShown = weekly ? g.items.map(function (x) { return x.shift; }) : SHIFT_ORDER.filter(function (s) { return slotsFor(g.form_id, s).length; });
+    shiftsShown.forEach(function (s) {
+      var x = byShift[s];
+      h += '<div class="shrow"><div><b>' + esc(weekly ? 'Mingguan' : 'Shift ' + s) + '</b>' + (x ? ' · ' + esc(userName(x.teknisi_id)) + ' · ' + esc(fmtTime(x.waktu_kirim)) : '') + '</div><div>' + (x ? stPill(x.status) : '<span class="pill">Belum dikirim</span>') + '</div></div>';
+      if (x) {
+        h += approverInfo(x);
+        var btns = '';
+        if (canAct('logsheet', x.status)) btns += '<button class="btn sec sm" data-back="' + esc(x.id) + '">Kembalikan shift ini</button>';
+        if (canUnlock(x.status)) btns += '<button class="btn sec sm" data-unlock="' + esc(x.id) + '">Buka kunci (perbaikan teknisi)</button>';
+        if (btns) { anyBtn = true; h += '<div class="row" style="margin:4px 0 8px">' + btns + '</div>'; }
+      }
+    });
     h += '</div>';
-    if (kind === 'serah') {
-      h += '<div class="card"><b>Temuan</b><div>' + esc(x.temuan || '-') + '</div><div style="height:8px"></div><b>Pekerjaan tertunda</b><div>' + esc(x.tertunda || '-') + '</div></div>';
-      var items = {}; S.master.items.forEach(function (it) { items[it.ITEM_ID] = it; });
-      h += '<div class="card"><table><tr><th>Barang</th><th>Jml</th><th>Kondisi</th></tr>' + r.details.map(function (d) {
-        var it = items[d.item_id] || {}; var bad = d.kondisi !== 'OK';
-        return '<tr' + (bad ? ' class="abnrow"' : '') + '><td>' + esc(it.ITEM || d.item_id) + '</td><td>' + esc(d.jumlah) + '</td><td>' + esc(d.kondisi) + '</td></tr>';
-      }).join('') + '</table></div>';
-    } else {
-      var rd = r.readings, jams = [];
-      rd.forEach(function (y) { if (jams.indexOf(y.jam) < 0) jams.push(y.jam); });
-      var ds = dayStart();
-      jams.sort(function (a, b) { return ((toMin(a) - ds + 1440) % 1440) - ((toMin(b) - ds + 1440) % 1440); });
-      var abnList = rd.filter(function (y) { return y.abnormal; });
-      if (jam === undefined) jam = abnList.length ? 'ABN' : jams[0];
-      h += '<div class="slots">' + (abnList.length ? '<button class="slot' + (jam === 'ABN' ? ' on' : '') + '" data-j="ABN" style="border-color:var(--bad);color:' + (jam === 'ABN' ? '#fff' : 'var(--bad)') + ';background:' + (jam === 'ABN' ? 'var(--bad)' : '#fff') + '">Abnormal ' + abnList.length + '</button>' : '') +
-        jams.map(function (j) { return '<button class="slot' + (j === jam ? ' on' : '') + '" data-j="' + esc(j) + '">' + esc(j) + '</button>'; }).join('') + '</div>';
-      var show = jam === 'ABN' ? abnList : rd.filter(function (y) { return y.jam === jam; });
-      show = show.slice().sort(function (a, b) { var pa = paramById(a.param_id) || {}, pb = paramById(b.param_id) || {}; return (pa.URUTAN || 0) - (pb.URUTAN || 0) || (a.jam < b.jam ? -1 : 1); });
-      if (!rd.length) h += '<div class="card muted">Tidak ada pembacaan.</div>';
-      var lastA = null;
-      h += '<div class="card">';
-      show.forEach(function (y) {
-        var p = paramById(y.param_id) || { ASET: '', PARAMETER: y.param_id, SATUAN: '' };
-        if (p.ASET !== lastA) { h += '<div class="asset-name" style="margin-top:8px">' + esc(p.ASET) + '</div>'; lastA = p.ASET; }
-        h += '<div class="rd' + (y.abnormal ? ' abn' : '') + '"><span>' + esc(p.PARAMETER) + (jam === 'ABN' ? ' <small class="muted">' + esc(y.jam) + '</small>' : '') + '</span><b>' + esc(y.nilai) + ' ' + esc(p.SATUAN || '') + '</b></div>' +
-          (y.abnormal ? '<div class="rdket">' + esc(limitText(p)) + (y.ket ? ' · ' + esc(y.ket) : '') + '</div>' : '');
-      });
-      h += '</div>';
-    }
-    var can = canAct(kind, x.status);
-    if (can) {
-      h += '<div class="card"><label>Catatan (wajib jika dikembalikan)</label><textarea id="apnote"></textarea></div>';
-      h += '<div class="footer-bar">' + (kind === 'logsheet' ? '<button class="btn sec" id="apback">Kembalikan</button>' : '') + '<button class="btn" id="apyes">Setujui</button></div>';
-    }
+    var act = gActIds(g);
+    if (act.length || anyBtn) h += '<div class="card"><label>Catatan (wajib untuk Kembalikan / Buka kunci)</label><textarea id="apnote" placeholder="Contoh: nilai jam 11:00 trafo 2 salah ketik, mohon dicek ulang"></textarea></div>';
+    if (act.length) h += '<div class="footer-bar"><button class="btn" id="apyes">Setujui ' + (act.length > 1 ? act.length + ' shift' : '') + '</button></div>';
     render(h);
-    Array.prototype.forEach.call(document.querySelectorAll('[data-j]'), function (b) { b.addEventListener('click', function () { var n = document.getElementById('apnote'); AP.note = n ? n.value : ''; approvalDetail(kind, x, b.getAttribute('data-j')); }); });
+    document.body.classList.add('wide');
     var note = document.getElementById('apnote');
-    if (note && AP.note && AP.detail.key === cacheKey) note.value = AP.note;
-    function act(aksi) {
+    if (note && AP.note) note.value = AP.note;
+    if (note) note.addEventListener('input', function () { AP.note = note.value; });
+    function run(aksi, list) {
       var c = note ? note.value.trim() : '';
-      if (aksi === 'kembalikan' && !c) { toast('Isi catatan alasan dikembalikan'); note.focus(); return; }
-      Array.prototype.forEach.call(document.querySelectorAll('.footer-bar .btn'), function (b) { b.disabled = true; });
-      doApprove(kind, [x.id], aksi, c).then(function () { AP.note = ''; AP.detail = null; approvalScreen(); }, function () {
-        Array.prototype.forEach.call(document.querySelectorAll('.footer-bar .btn'), function (b) { b.disabled = false; });
+      if (aksi !== 'setuju' && !c) { toast('Isi catatan dulu: apa yang harus diperbaiki'); note.focus(); return; }
+      Array.prototype.forEach.call(document.querySelectorAll('.btn'), function (b) { b.disabled = true; });
+      doApprove('logsheet', list, aksi, c).then(function () { afterAction(g.id); }, function () {
+        Array.prototype.forEach.call(document.querySelectorAll('.btn'), function (b) { b.disabled = false; });
       });
     }
-    var y1 = document.getElementById('apyes'); if (y1) y1.addEventListener('click', function () { act('setuju'); });
-    var y2 = document.getElementById('apback'); if (y2) y2.addEventListener('click', function () { act('kembalikan'); });
+    var y1 = document.getElementById('apyes'); if (y1) y1.addEventListener('click', function () { run('setuju', act); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-back]'), function (b) { b.addEventListener('click', function () { run('kembalikan', [b.getAttribute('data-back')]); }); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-unlock]'), function (b) { b.addEventListener('click', function () { run('buka', [b.getAttribute('data-unlock')]); }); });
+  }
+
+  function serahDetail(x) {
+    current = { refresh: null };
+    setHeader('Detail serah terima', function () { approvalScreen(false); });
+    var cacheKey = 'S:' + x.id;
+    if (!AP.detail || AP.detail.key !== cacheKey) {
+      render('<div class="card muted">Memuat detail…</div>');
+      api('serahDetail', { id: x.id }).then(function (r) { AP.detail = { key: cacheKey, r: r }; serahDetail(x); })
+        .catch(function (e) { render('<div class="msg err">Gagal memuat: ' + esc(e.message) + '</div>'); });
+      return;
+    }
+    var r = AP.detail.r;
+    var h = '<div class="card"><h3>Serah terima ' + esc(x.dari) + ' → ' + esc(x.ke) + '</h3>' +
+      '<div class="kv"><span>Tanggal</span><b>' + esc(x.tanggal) + '</b></div>' +
+      '<div class="kv"><span>Diserahkan</span><b>' + esc(userName(x.oleh)) + ' · ' + esc(fmtTime(x.waktu_serah)) + '</b></div>' +
+      '<div class="kv"><span>Diterima</span><b>' + (x.diterima_oleh ? esc(userName(x.diterima_oleh)) + ' · ' + esc(fmtTime(x.waktu_terima)) : '-') + '</b></div>' +
+      '<div class="kv"><span>Status</span>' + stPill(x.status) + '</div>' + approverInfo(x) + '</div>';
+    h += '<div class="card"><b>Temuan</b><div>' + esc(x.temuan || '-') + '</div><div style="height:8px"></div><b>Pekerjaan tertunda</b><div>' + esc(x.tertunda || '-') + '</div></div>';
+    var items = {}; S.master.items.forEach(function (it) { items[it.ITEM_ID] = it; });
+    h += '<div class="card"><table><tr><th>Barang</th><th>Jml</th><th>Kondisi</th></tr>' + r.details.map(function (d) {
+      var it = items[d.item_id] || {};
+      return '<tr' + (d.kondisi !== 'OK' ? ' class="abnrow"' : '') + '><td>' + esc(it.ITEM || d.item_id) + '</td><td>' + esc(d.jumlah) + '</td><td>' + esc(d.kondisi) + '</td></tr>';
+    }).join('') + '</table></div>';
+    if (canAct('serah', x.status)) h += '<div class="footer-bar"><button class="btn" id="apyes">Setujui</button></div>';
+    render(h);
+    var y1 = document.getElementById('apyes');
+    if (y1) y1.addEventListener('click', function () {
+      y1.disabled = true;
+      doApprove('serah', [x.id], 'setuju', '').then(function () { AP.detail = null; approvalScreen(); }, function () { y1.disabled = false; });
+    });
   }
 
   // ---------- start ----------
